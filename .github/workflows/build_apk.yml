@@ -1,38 +1,39 @@
 name: Build Android APK
-
-on:
-  push:
-    branches: [ "main" ]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: 'stable'
-
-      - name: Create missing platform files
-        run: flutter create .
-
-      - name: Add Android permissions
-        run: |
-          sed -i 's/<application/<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"\/>\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"\/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"\/>\n    <uses-permission android:name="android.permission.CAMERA"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
-
-      - name: Get dependencies
-        run: flutter pub get
-
-      - name: Build APK
-        run: flutter build apk --release
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-release
-          path: build/app/outputs/flutter-apk/app-release.apk
+​on:
+push:
+branches: [ "main" ]
+workflow_dispatch:
+​jobs:
+build:
+runs-on: ubuntu-latest
+​steps:
+- name: Checkout repository
+uses: actions/checkout@v4
+​- name: Setup Flutter
+uses: subosito/flutter-action@v2
+with:
+channel: 'stable'
+cache: true
+​- name: Initialize Android project files
+run: |
+flutter create --platforms=android .
+​- name: Inject Android 13+ Media Permissions
+run: |
+MANIFEST="android/app/src/main/AndroidManifest.xml"
+# 在 <application 標籤前自動插入 Android 13/14 與舊版相容的相簿讀取權限
+sed -i '/<application/i 
+<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />' $MANIFEST
+cat $MANIFEST
+​- name: Install dependencies
+run: flutter pub get
+​- name: Build APK
+run: flutter build apk --release
+​- name: Upload APK artifact
+uses: actions/upload-artifact@v4
+with:
+name: smart-album-release
+path: build/app/outputs/flutter-apk/app-release.apk
