@@ -1,8 +1,7 @@
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
-import 'package:intl/intl.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 void main() {
   runApp(const SmartAlbumApp());
@@ -14,23 +13,14 @@ class SmartAlbumApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'SmartAlbum AI',
+      title: 'Smart Album',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF4F46E5),
-          brightness: Brightness.light,
-        ),
-        fontFamily: 'Inter',
-      ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF6366F1),
+          seedColor: Colors.deepPurple,
           brightness: Brightness.dark,
         ),
-        fontFamily: 'Inter',
+        useMaterial3: true,
       ),
       home: const SmartAlbumHomePage(),
     );
@@ -45,133 +35,134 @@ class SmartAlbumHomePage extends StatefulWidget {
 }
 
 class _SmartAlbumHomePageState extends State<SmartAlbumHomePage> {
+  // 儲存所有讀取到的相片與影片資源
+  List<AssetEntity> _allAssets = [];
   bool _isLoading = true;
   bool _hasPermission = false;
-  int _selectedNavIndex = 0;
-  String _selectedFilter = 'all';
-
-  List<AssetEntity> _allAssets = [];
-  int _photoCount = 0;
-  int _videoCount = 0;
-  int _screenshotCount = 0;
 
   @override
   void initState() {
     super.initState();
-    _requestPermissionAndLoadMedia();
+    _requestPermissionAndLoadAssets();
   }
 
-  void _recalculateCounts() {
-    int pCount = 0;
-    int vCount = 0;
-    int sCount = 0;
+  /// 請求相簿權限並載入所有媒體檔案
+  Future<void> _requestPermissionAndLoadAssets() async {
+    setState(() {
+      _isLoading = true;
+    });
 
-    for (final asset in _allAssets) {
-      if (asset.type == AssetType.video) {
-        vCount++;
+    // 請求 PhotoManager 權限 (相容 Android 13+ 與舊版 Android)
+    final PermissionState ps = await PhotoManager.requestPermissionExtend();
+    if (ps.isAuth || ps.hasAccess) {
+      setState(() {
+        _hasPermission = true;
+      });
+      await _loadAllMedia();
+    } else {
+      // 若權限被拒絕，嘗試透過 permission_handler 再次確認
+      await [
+        Permission.photos,
+        Permission.videos,
+        Permission.storage,
+      ].request();
+
+      final PermissionState retryPs = await PhotoManager.requestPermissionExtend();
+      if (retryPs.isAuth || retryPs.hasAccess) {
+        setState(() {
+          _hasPermission = true;
+        });
+        await _loadAllMedia();
       } else {
-        pCount++;
-        final title = (asset.title ?? '').toLowerCase();
-        if (title.contains('screenshot') ||
-            title.contains('screen') ||
-            title.contains('截圖')) {
-          sCount++;
-        }
+        setState(() {
+          _hasPermission = false;
+          _isLoading = false;
+        });
       }
     }
-
-    _photoCount = pCount;
-    _videoCount = vCount;
-    _screenshotCount = sCount;
   }
 
-  Future<void> _requestPermissionAndLoadMedia() async {
-    setState(() => _isLoading = true);
-
+  /// 從「最近項目 / 全部相片」相簿中讀取媒體
+  Future<void> _loadAllMedia() async {
     try {
-      final PermissionState ps = await PhotoManager.requestPermissionExtend();
+      // 取得包含所有媒體的虛擬相簿 (isAll: true)
+      final List<AssetPathEntity> albums = await PhotoManager.getAssetPathList(
+        type: RequestType.common,
+        onlyAll: true,
+      );
 
-      if (ps.isAuth || ps.hasAccess) {
-        setState(() => _hasPermission = true);
-
-        final List<AssetPathEntity> albums = await PhotoManager.getAssetPathList(
-          type: RequestType.common,
-          filterOption: FilterOptionGroup(
-            orders: [
-              const OrderOption(
-                type: OrderOptionType.createDate,
-                asc: false,
-              ),
-            ],
-          ),
+      if (albums.isNotEmpty) {
+        final AssetPathEntity recentAlbum = albums.first;
+        // 取得該相簿總數
+        final int totalCount = await recentAlbum.assetCountAsync;
+        // 載入所有媒體項目 (若照片極多，可依需求調整分頁大小)
+        final List<AssetEntity> media = await recentAlbum.getAssetListRange(
+          start: 0,
+          end: totalCount > 0 ? totalCount : 1000,
         );
 
-        if (albums.isNotEmpty) {
-          final List<AssetEntity> media = await albums[0].getAssetListRange(
-            start: 0,
-            end: 500,
-          );
-
+        if (mounted) {
           setState(() {
             _allAssets = media;
-            _recalculateCounts();
+            _isLoading = false;
           });
         }
       } else {
-        setState(() => _hasPermission = false);
+        if (mounted) {
+          setState(() {
+            _allAssets = [];
+            _isLoading = false;
+          });
+        }
       }
     } catch (e) {
-      debugPrint('讀取相簿發生錯誤: $e');
-    } finally {
+      debugPrint('載入相簿失敗: $e');
       if (mounted) {
-        setState(() => _isLoading = false);
+        setState(() {
+          _isLoading = false;
+        });
       }
     }
   }
 
-  List<AssetEntity> get _filteredAssets {
-    return _allAssets.where((asset) {
-      if (_selectedFilter == 'all') return true;
-      if (_selectedFilter == 'image') return asset.type == AssetType.image;
-      if (_selectedFilter == 'video') return asset.type == AssetType.video;
-      if (_selectedFilter == 'screenshot') {
-        final title = (asset.title ?? '').toLowerCase();
-        return asset.type == AssetType.image &&
-            (title.contains('screenshot') ||
-                title.contains('screen') ||
-                title.contains('截圖'));
+  /// 刪除指定的照片並同步更新列表狀態
+  Future<void> _deleteAsset(AssetEntity asset) async {
+    try {
+      // 呼叫系統原生刪除機制 (Android 11+ 會自動跳出系統確認刪除視窗)
+      final List<String> deletedIds = await PhotoManager.editor.deleteWithIds([asset.id]);
+
+      if (deletedIds.isNotEmpty) {
+        if (mounted) {
+          setState(() {
+            _allAssets.removeWhere((item) => item.id == asset.id);
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('照片已成功刪除'),
+              duration: Duration(seconds: 2),
+            ),
+          );
+        }
       }
-      return true;
-    }).toList();
-  }
-
-  Map<String, List<AssetEntity>> _groupAssetsByMonth(List<AssetEntity> assets) {
-    final Map<String, List<AssetEntity>> grouped = {};
-    final DateFormat formatter = DateFormat('yyyy年 M月');
-
-    for (final asset in assets) {
-      final dateKey = formatter.format(asset.createDateTime);
-      grouped.putIfAbsent(dateKey, () => []).add(asset);
+    } catch (e) {
+      debugPrint('刪除照片發生錯誤: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('刪除失敗: $e')),
+        );
+      }
     }
-    return grouped;
   }
 
-  void _openFullScreenViewer(AssetEntity tappedAsset) {
-    final currentList = _filteredAssets;
-    final initialIndex = currentList.indexWhere((a) => a.id == tappedAsset.id);
-    if (initialIndex == -1) return;
-
-    Navigator.push(
-      context,
+  /// 點擊縮圖開啟大圖檢視頁面
+  void _openFullScreenViewer(int initialIndex) {
+    Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (context) => FullScreenMediaViewer(
-          assets: currentList,
+        builder: (context) => FullScreenImageViewer(
+          assets: _allAssets,
           initialIndex: initialIndex,
-          onAssetDeleted: (deletedId) {
-            setState(() {
-              _allAssets.removeWhere((item) => item.id == deletedId);
-              _recalculateCounts();
-            });
+          onDelete: (AssetEntity targetAsset) async {
+            await _deleteAsset(targetAsset);
           },
         ),
       ),
@@ -180,159 +171,315 @@ class _SmartAlbumHomePageState extends State<SmartAlbumHomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
     return Scaffold(
       appBar: AppBar(
-        title: Row(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF4F46E5), Color(0xFF9333EA)],
+            const Text(
+              'Smart Album',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
+            ),
+            if (!_isLoading && _hasPermission)
+              Text(
+                '${_allAssets.length} 個媒體項目',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
-                borderRadius: BorderRadius.circular(12),
               ),
-              child: const Icon(Icons.auto_awesome, color: Colors.white, size: 18),
-            ),
-            const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('SmartAlbum AI',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                Text(
-                  _hasPermission ? '已自動同步 ${_allAssets.length} 個檔案' : '等待相簿權限授權',
-                  style: TextStyle(
-                      fontSize: 11, color: colorScheme.onSurfaceVariant),
-                ),
-              ],
-            ),
           ],
         ),
         actions: [
           IconButton(
-            tooltip: '重新掃描手機相簿',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _requestPermissionAndLoadMedia,
+            icon: const Icon(Icons.refresh),
+            tooltip: '重新整理',
+            onPressed: _requestPermissionAndLoadAssets,
           ),
         ],
       ),
       body: _buildBody(),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedNavIndex,
-        onDestinationSelected: (idx) => setState(() => _selectedNavIndex = idx),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.schedule_outlined),
-            selectedIcon: Icon(Icons.schedule),
-            label: '時間軸',
+    );
+  }
+
+  /// 根據載入與權限狀態切換對應畫面
+  Widget _buildBody() {
+    if (_isLoading) {
+      return const Center(
+        child: CircularProgressIndicator(),
+      );
+    }
+
+    if (!_hasPermission) {
+      return _buildPermissionDeniedView();
+    }
+
+    if (_allAssets.isEmpty) {
+      return _buildCleanView();
+    }
+
+    return _buildMediaGridView();
+  }
+
+  /// 無相片時的乾淨空狀態畫面 (補回原本遺失的 _buildCleanView)
+  Widget _buildCleanView() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.photo_library_outlined,
+            size: 72,
+            color: Theme.of(context).colorScheme.outline,
           ),
-          NavigationDestination(
-            icon: Icon(Icons.collections_outlined),
-            selectedIcon: Icon(Icons.collections),
-            label: '智慧相簿',
+          const SizedBox(height: 16),
+          const Text(
+            '目前相簿內沒有照片或影片',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.cleaning_services_outlined),
-            selectedIcon: Icon(Icons.cleaning_services),
-            label: '空間健檢',
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            onPressed: _requestPermissionAndLoadAssets,
+            icon: const Icon(Icons.refresh),
+            label: const Text('重新掃描'),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildBody() {
-    if (_isLoading) {
-      return const Center(
+  /// 無權限時的提示畫面
+  Widget _buildPermissionDeniedView() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24.0),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 16),
-            Text('正在自動掃描並整理手機相簿...',
-                style: TextStyle(fontWeight: FontWeight.w500)),
+            const Icon(Icons.lock_outline, size: 64, color: Colors.amber),
+            const SizedBox(height: 16),
+            const Text(
+              '需要相簿存取權限才能顯示照片',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 16),
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () async {
+                await PhotoManager.openSetting();
+              },
+              child: const Text('前往系統設定開啟權限'),
+            ),
           ],
         ),
-      );
-    }
+      ),
+    );
+  }
 
-    if (!_hasPermission) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.photo_library_outlined,
-                  size: 72, color: Colors.grey),
-              const SizedBox(height: 16),
-              const Text(
-                '需要相簿存取權限',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                '授權後，App 將會自動在手機本機端掃描您的相片與影片，並依時間與類型智慧分類。',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.grey),
-              ),
-              const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: () async {
-                  await PhotoManager.openSetting();
-                },
-                icon: const Icon(Icons.settings),
-                label: const Text('前往系統設定開啟權限'),
-              ),
-              const SizedBox(height: 12),
-              TextButton(
-                onPressed: _requestPermissionAndLoadMedia,
-                child: const Text('我已開啟，重新掃描'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
+  /// 3 欄式相簿縮圖網格
+  Widget _buildMediaGridView() {
+    return GridView.builder(
+      padding: const EdgeInsets.all(4),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        crossAxisSpacing: 4,
+        mainAxisSpacing: 4,
+      ),
+      itemCount: _allAssets.length,
+      itemBuilder: (context, index) {
+        final AssetEntity asset = _allAssets[index];
+        return GestureDetector(
+          onTap: () => _openFullScreenViewer(index),
+          child: AssetThumbnailTile(asset: asset),
+        );
+      },
+    );
+  }
+}
 
-    switch (_selectedNavIndex) {
-      case 0:
-        return _buildTimelineView();
-      case 1:
-        return _buildAlbumsView();
-      case 2:
-        return _buildCleanView();
-      default:
-        return _buildTimelineView();
+/// 單張縮圖元件 (包含非同步縮圖載入與影片標示)
+class AssetThumbnailTile extends StatelessWidget {
+  final AssetEntity asset;
+
+  const AssetThumbnailTile({super.key, required this.asset});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Uint8List?>(
+      future: asset.thumbnailDataWithSize(const ThumbnailSize(250, 250)),
+      builder: (context, snapshot) {
+        final Uint8List? bytes = snapshot.data;
+        if (bytes == null) {
+          return Container(
+            color: Colors.grey.shade900,
+            child: const Center(
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          );
+        }
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.memory(
+              bytes,
+              fit: BoxFit.cover,
+            ),
+            // 若為影片則顯示右下角播放圖示與時長
+            if (asset.type == AssetType.video)
+              Positioned(
+                right: 6,
+                bottom: 6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.7),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.play_arrow, color: Colors.white, size: 14),
+                      const SizedBox(width: 2),
+                      Text(
+                        _formatDuration(asset.duration),
+                        style: const TextStyle(color: Colors.white, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  String _formatDuration(int seconds) {
+    final int min = seconds ~/ 60;
+    final int sec = seconds % 60;
+    return '$min:${sec.toString().padLeft(2, '0')}';
+  }
+}
+
+/// 全螢幕大圖檢視器 (支援左右滑動切換、雙指縮放、直接刪除)
+class FullScreenImageViewer extends StatefulWidget {
+  final List<AssetEntity> assets;
+  final int initialIndex;
+  final Future<void> Function(AssetEntity asset) onDelete;
+
+  const FullScreenImageViewer({
+    super.key,
+    required this.assets,
+    required this.initialIndex,
+    required this.onDelete,
+  });
+
+  @override
+  State<FullScreenImageViewer> createState() => _FullScreenImageViewerState();
+}
+
+class _FullScreenImageViewerState extends State<FullScreenImageViewer> {
+  late PageController _pageController;
+  late int _currentIndex;
+  late List<AssetEntity> _localAssets;
+
+  @override
+  void initState() {
+    super.initState();
+    _localAssets = List<AssetEntity>.from(widget.assets);
+    _currentIndex = widget.initialIndex;
+    _pageController = PageController(initialPage: _currentIndex);
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleDeleteCurrent() async {
+    if (_localAssets.isEmpty) return;
+    final AssetEntity currentAsset = _localAssets[_currentIndex];
+
+    // 執行外部傳入的刪除邏輯
+    await widget.onDelete(currentAsset);
+
+    // 檢查該檔案是否已從系統成功移除
+    final bool exists = await currentAsset.exists;
+    if (!exists && mounted) {
+      setState(() {
+        _localAssets.removeAt(_currentIndex);
+        if (_localAssets.isEmpty) {
+          // 若相簿已無照片，直接返回主畫面
+          Navigator.of(context).pop();
+        } else if (_currentIndex >= _localAssets.length) {
+          // 若刪除的是最後一張，索引往前移一位
+          _currentIndex = _localAssets.length - 1;
+        }
+      });
     }
   }
 
-  Widget _buildTimelineView() {
-    final grouped = _groupAssetsByMonth(_filteredAssets);
-    final monthKeys = grouped.keys.toList();
+  @override
+  Widget build(BuildContext context) {
+    if (_localAssets.isEmpty) {
+      return const Scaffold(backgroundColor: Colors.black);
+    }
 
-    return CustomScrollView(
-      slivers: [
-        SliverToBoxAdapter(
-          child: Container(
-            margin: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF4F46E5), Color(0xFF7C3AED), Color(0xFFDB2777)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('本機自動整理完成',
-                    style: TextStyle(color: Colors.white70, fontSize: 12)),
-                const SizedBox(height: 4),
-                Text(
-                  '${_allAssets.length} 個媒體項目',
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black.withOpacity(0.6),
+        foregroundColor: Colors.white,
+        title: Text('${_currentIndex + 1} / ${_localAssets.length}'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+            tooltip: '刪除此項目',
+            onPressed: _handleDeleteCurrent,
+          ),
+        ],
+      ),
+      body: PageView.builder(
+        controller: _pageController,
+        itemCount: _localAssets.length,
+        onPageChanged: (index) {
+          setState(() {
+            _currentIndex = index;
+          });
+        },
+        itemBuilder: (context, index) {
+          final AssetEntity asset = _localAssets[index];
+          return FutureBuilder<Uint8List?>(
+            // 載入高解析度原圖供大圖檢視
+            future: asset.originBytes,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting ||
+                  snapshot.data == null) {
+                return const Center(
+                  child: CircularProgressIndicator(color: Colors.white),
+                );
+              }
+
+              return InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 4.0,
+                child: Center(
+                  child: Image.memory(
+                    snapshot.data!,
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
