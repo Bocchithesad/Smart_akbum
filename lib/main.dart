@@ -1,7 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
-import 'package:permission_handler/permission_handler.dart';
 
 void main() {
   runApp(const SmartAlbumApp());
@@ -52,7 +51,7 @@ class _SmartAlbumHomePageState extends State<SmartAlbumHomePage> {
       _isLoading = true;
     });
 
-    // 請求 PhotoManager 權限 (相容 Android 13+ 與舊版 Android)
+    // 直接使用 PhotoManager 內建權限請求 (無需額外套件)
     final PermissionState ps = await PhotoManager.requestPermissionExtend();
     if (ps.isAuth || ps.hasAccess) {
       setState(() {
@@ -60,25 +59,10 @@ class _SmartAlbumHomePageState extends State<SmartAlbumHomePage> {
       });
       await _loadAllMedia();
     } else {
-      // 若權限被拒絕，嘗試透過 permission_handler 再次確認
-      await [
-        Permission.photos,
-        Permission.videos,
-        Permission.storage,
-      ].request();
-
-      final PermissionState retryPs = await PhotoManager.requestPermissionExtend();
-      if (retryPs.isAuth || retryPs.hasAccess) {
-        setState(() {
-          _hasPermission = true;
-        });
-        await _loadAllMedia();
-      } else {
-        setState(() {
-          _hasPermission = false;
-          _isLoading = false;
-        });
-      }
+      setState(() {
+        _hasPermission = false;
+        _isLoading = false;
+      });
     }
   }
 
