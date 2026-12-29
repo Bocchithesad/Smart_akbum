@@ -15,19 +15,9 @@ with:
 channel: 'stable'
 cache: true
 ​- name: Initialize Android project files
-run: |
-flutter create --platforms=android .
+run: flutter create --platforms=android .
 ​- name: Inject Android 13+ Media Permissions
-run: |
-MANIFEST="android/app/src/main/AndroidManifest.xml"
-# 在 <application 標籤前自動插入 Android 13/14 與舊版相容的相簿讀取權限
-sed -i '/<application/i 
-<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
-<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />' $MANIFEST
-cat $MANIFEST
+run: python3 -c 'p="android/app/src/main/AndroidManifest.xml"; s=open(p).read(); perms="<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/><uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/><uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/><uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/><uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>"; open(p,"w").write(s.replace("<application", perms+"\n    <application", 1))'
 ​- name: Install dependencies
 run: flutter pub get
 ​- name: Build APK
