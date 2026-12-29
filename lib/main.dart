@@ -33,7 +33,9 @@ class SmartAlbumHomePage extends StatefulWidget {
   State<SmartAlbumHomePage> createState() => _SmartAlbumHomePageState();
 }
 
-class _SmartAlbumHomePageState extends State<SmartAlbumHomePage> {
+// 加入 WidgetsBindingObserver，監聽使用者從系統設定返回 App 的時機
+class _SmartAlbumHomePageState extends State<SmartAlbumHomePage>
+    with WidgetsBindingObserver {
   // 儲存所有讀取到的相片與影片資源
   List<AssetEntity> _allAssets = [];
   bool _isLoading = true;
@@ -42,7 +44,22 @@ class _SmartAlbumHomePageState extends State<SmartAlbumHomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _requestPermissionAndLoadAssets();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // 當使用者前往手機系統設定開啟權限並切回 App 時，自動重新檢查權限
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_hasPermission) {
+      _requestPermissionAndLoadAssets();
+    }
   }
 
   /// 請求相簿權限並載入所有媒體檔案
@@ -51,8 +68,16 @@ class _SmartAlbumHomePageState extends State<SmartAlbumHomePage> {
       _isLoading = true;
     });
 
-    // 直接使用 PhotoManager 內建權限請求 (無需額外套件)
-    final PermissionState ps = await PhotoManager.requestPermissionExtend();
+    // 明確指定請求圖片與影片的讀取權限 (對應 Android 13+ READ_MEDIA_IMAGES / VIDEO)
+    final PermissionState ps = await PhotoManager.requestPermissionExtend(
+      requestOption: const PermissionRequestOption(
+        androidPermission: AndroidPermission(
+          type: RequestType.common,
+          mediaLocation: false,
+        ),
+      ),
+    );
+
     if (ps.isAuth || ps.hasAccess) {
       setState(() {
         _hasPermission = true;
@@ -245,14 +270,27 @@ class _SmartAlbumHomePageState extends State<SmartAlbumHomePage> {
             const Text(
               '需要相簿存取權限才能顯示照片',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 16),
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
-            const SizedBox(height: 16),
-            FilledButton(
+            const SizedBox(height: 8),
+            const Text(
+              '若系統未自動跳出詢問視窗，請點擊下方按鈕前往設定開啟「相片和影片」權限',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: Colors.grey),
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _requestPermissionAndLoadAssets,
+              icon: const Icon(Icons.verified_user_outlined),
+              label: const Text('點擊要求相簿權限'),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
               onPressed: () async {
                 await PhotoManager.openSetting();
               },
-              child: const Text('前往系統設定開啟權限'),
+              icon: const Icon(Icons.settings),
+              label: const Text('前往手機系統設定開啟'),
             ),
           ],
         ),
